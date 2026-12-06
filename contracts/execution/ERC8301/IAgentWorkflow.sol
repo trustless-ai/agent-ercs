@@ -10,11 +10,12 @@ pragma solidity ^0.8.0;
 
 // ── Enums ────────────────────────────────────────────────────────────────────
 
-/// @notice Terminal status of a workflow run.
+/// @notice Status of a workflow run, as returned by result().
 enum RunStatus {
-    Pending, // Run is active; no result yet
-    Success, // FSM reached a terminal stage with all gates satisfied
-    Failed   // Run aborted
+    Pending,  // Run is active; no result yet
+    Success,  // FSM reached a terminal stage with all gates satisfied
+    Failed,   // Run aborted
+    NotFound  // No run exists for the queried workflowRunId
 }
 
 // ── Data Structures ──────────────────────────────────────────────────────────
@@ -70,7 +71,10 @@ interface IAgentWorkflow {
     ) external returns (bytes32 workflowRunId);
 
     /// @notice Query the result of a run.
-    /// @return status        Pending | Success | Failed
+    /// @dev    For an unknown workflowRunId, MUST return (NotFound, bytes32(0), 0)
+    ///         without reverting. For an active run with a timeout policy, it is
+    ///         RECOMMENDED to use the current block.timestamp to decide the status.
+    /// @return status        Pending | Success | Failed | NotFound
     /// @return finalTaskHash taskHash of the terminal AgentTask; bytes32(0) if not Success
     /// @return completedAt   block.timestamp at completion; 0 if not Success
     function result(bytes32 workflowRunId)
