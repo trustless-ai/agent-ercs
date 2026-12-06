@@ -51,6 +51,28 @@ id resolve to one canonical `replyHash`. `getReplyHashByOperation(workflowRunId,
 returns that hash, or `bytes32(0)` when the binding is unknown. `onAgentReply` returns the canonical
 `replyHash` for the submitted operation.
 
+What makes a call a retry rather than a conflict is `replyDigest`, which leaves out `timestamp` and
+`operationId`:
+
+```
+replyDigest = keccak256(abi.encode(
+    reply.outputHash, reply.replier,
+    keccak256(abi.encodePacked(reply.prevTaskHashes)),
+    reply.workflowRunId
+))
+```
+
+The first accepted submission binds the operation to `(replyDigest, replyHash)`. A later call with the
+same digest is a retry: it returns the stored `replyHash` with no new `AgentReplyAnchored` and no gate
+or settlement effect, even if its `timestamp` moved. A different digest under the same `operationId`
+reverts and leaves the binding alone. The lookup runs before expiry or gate checks, so a retry of a
+reply accepted before its task expired still resolves.
+
+### Unknown runs
+
+`result(workflowRunId)` returns `(NotFound, bytes32(0), 0)` for a run that does not exist, without
+reverting. `RunStatus` is `Pending | Success | Failed | NotFound`, in that order.
+
 ## Confidential steps
 
 A workflow stage whose reply carries no plaintext output. The action and the policy stay hidden; the fact that the action cleared the policy stays verifiable. `IConfidentialStep.sol` defines that path by composing ERC-8301 with [ERC-8354](../../verify/ERC8354/README.md).
