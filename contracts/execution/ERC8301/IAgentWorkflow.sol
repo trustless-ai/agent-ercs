@@ -92,6 +92,11 @@ interface IAgentWorkflow {
 
     /// @notice Returns the stored AgentReply and its verification status.
     /// @dev    MUST revert if replyHash is unknown.
+    ///         Until a verifier succeeds, verifier and verificationDigest MUST be
+    ///         address(0) and bytes32(0), including for a proven, proof-exempt reply.
+    ///         On success, verifier MUST identify the verifier contract called.
+    ///         verificationDigest MUST equal the returned digest, or bytes32(0)
+    ///         if the verifier returns no digest.
     function getAgentReply(bytes32 replyHash)
         external view
         returns (
