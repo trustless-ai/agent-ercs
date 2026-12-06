@@ -1,9 +1,9 @@
 # ERC-8301: AI Agent Execution
 
-- **Spec**: [ERC-8301](https://github.com/ethereum/ERCs/pull/1815)
+- **Spec**: [ERC-8301](https://github.com/ethereum/ERCs/blob/master/ERCS/erc-8301.md) (merged as Draft via [ethereum/ERCs#1815](https://github.com/ethereum/ERCs/pull/1815), 1 Dec 2026)
 - **Discussion**: [Ethereum Magicians #28785](https://ethereum-magicians.org/t/erc-8301-ai-agent-execution/28785)
 - **Status**: Draft
-- **Author**: JimmyShi22
+- **Authors**: JimmyShi22, Faisal Firdani (zexoverz)
 
 ## Interfaces
 
