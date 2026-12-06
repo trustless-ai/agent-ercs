@@ -112,6 +112,17 @@ interface IAgentWorkflow {
     // ── Agent Callbacks ──────────────────────────────────────────────────────
 
     /// @notice Agent submits a reply to a dispatched task.
+    /// @dev    MUST revert if reply.operationId is bytes32(0). The first accepted
+    ///         submission binds (workflowRunId, replier, operationId) to
+    ///         (replyDigest, replyHash), where
+    ///             replyDigest = keccak256(abi.encode(
+    ///                 reply.outputHash, reply.replier,
+    ///                 keccak256(abi.encodePacked(reply.prevTaskHashes)),
+    ///                 reply.workflowRunId))
+    ///         leaves out timestamp, so a rebuilt retry still matches. The lookup
+    ///         runs before expiry, gate or any other effect. Same digest: a retry,
+    ///         return the stored replyHash with no new event or effect. Different
+    ///         digest: MUST revert and keep the existing binding.
     /// @param  reply  See AgentReply; reply.replier MUST equal msg.sender
     /// @return replyHash The canonical replyHash for this logical operation
     function onAgentReply(AgentReply calldata reply)
