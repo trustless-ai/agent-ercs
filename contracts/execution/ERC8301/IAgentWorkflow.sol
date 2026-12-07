@@ -10,11 +10,12 @@ pragma solidity ^0.8.0;
 
 // ── Enums ────────────────────────────────────────────────────────────────────
 
-/// @notice Terminal status of a workflow run.
+/// @notice Status of a workflow run, as returned by result().
 enum RunStatus {
-    Pending, // Run is active; no result yet
-    Success, // FSM reached a terminal stage with all gates satisfied
-    Failed   // Run aborted
+    Pending,  // Run is active; no result yet
+    Success,  // FSM reached a terminal stage with all gates satisfied
+    Failed,   // Run aborted
+    NotFound  // No run exists for the queried workflowRunId
 }
 
 // ── Data Structures ──────────────────────────────────────────────────────────
@@ -70,7 +71,10 @@ interface IAgentWorkflow {
     ) external returns (bytes32 workflowRunId);
 
     /// @notice Query the result of a run.
-    /// @return status        Pending | Success | Failed
+    /// @dev    For an unknown workflowRunId, MUST return (NotFound, bytes32(0), 0)
+    ///         without reverting. For an active run with a timeout policy, it is
+    ///         RECOMMENDED to use the current block.timestamp to decide the status.
+    /// @return status        Pending | Success | Failed | NotFound
     /// @return finalTaskHash taskHash of the terminal AgentTask; bytes32(0) if not Success
     /// @return completedAt   block.timestamp at completion; 0 if not Success
     function result(bytes32 workflowRunId)
@@ -88,6 +92,11 @@ interface IAgentWorkflow {
 
     /// @notice Returns the stored AgentReply and its verification status.
     /// @dev    MUST revert if replyHash is unknown.
+    ///         Until a verifier succeeds, verifier and verificationDigest MUST be
+    ///         address(0) and bytes32(0), including for a proven, proof-exempt reply.
+    ///         On success, verifier MUST identify the verifier contract called.
+    ///         verificationDigest MUST equal the returned digest, or bytes32(0)
+    ///         if the verifier returns no digest.
     function getAgentReply(bytes32 replyHash)
         external view
         returns (
@@ -108,6 +117,17 @@ interface IAgentWorkflow {
     // ── Agent Callbacks ──────────────────────────────────────────────────────
 
     /// @notice Agent submits a reply to a dispatched task.
+    /// @dev    MUST revert if reply.operationId is bytes32(0). The first accepted
+    ///         submission binds (workflowRunId, replier, operationId) to
+    ///         (replyDigest, replyHash), where
+    ///             replyDigest = keccak256(abi.encode(
+    ///                 reply.outputHash, reply.replier,
+    ///                 keccak256(abi.encodePacked(reply.prevTaskHashes)),
+    ///                 reply.workflowRunId))
+    ///         leaves out timestamp, so a rebuilt retry still matches. The lookup
+    ///         runs before expiry, gate or any other effect. Same digest: a retry,
+    ///         return the stored replyHash with no new event or effect. Different
+    ///         digest: MUST revert and keep the existing binding.
     /// @param  reply  See AgentReply; reply.replier MUST equal msg.sender
     /// @return replyHash The canonical replyHash for this logical operation
     function onAgentReply(AgentReply calldata reply)
