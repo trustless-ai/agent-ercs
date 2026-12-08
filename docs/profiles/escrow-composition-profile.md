@@ -156,6 +156,7 @@ If a stored `ALLOW` has `expiresAt > refundAfter`, it is useless after `refundAf
 
 ## 4. Mapping to Existing ERCs
 
+- **Escrow / business lifecycle (ERC-8183 evaluator slot):** Rather than duplicating escrow plumbing, an **ERC-8183** job escrow can supply the underlying business lifecycle and settlement roles (`fund` / `submit` / `complete` / `reject`), while **ERC-8301** coordinates asynchronous agent/human workflows and this profile's revision, expiry-asymmetry, conflict, and `challengeWindow` state machine lives inside an **ERC-8183 evaluator contract** that decides whether settlement may proceed.
 - **Atomic path:** ERC-8273 `attestAndCall` can bundle attestation + execution in one tx when the verifier is attestor; escrow still needs persistent `consumed` for cross-tx single use.
 - **Confidential policy path (analogy / separate adapter):** ERC-8354 supplies ZK + `consume` + exclusive expiry when policy text must stay private. Accepting ERC-8354 proofs requires a dedicated adapter contract (alternate entry via proof + nullifier instead of EIP-712 `submitVerdict`), not a field-for-field composition. `UNCERTAIN` has no ERC-8354 equivalent — any adapter MUST preserve the distinction between `UNCERTAIN` and ERC-8354 policy kinds and treat missing/failed proofs as non-`ALLOW` (fail-closed).
 - **Audit / provenance:** ERC-8299 §9 hashes + validator verdict signature vs executing-side §9.5 attestation. ERC-8301 anchors multi-step replies under RECOMMENDED `operationKey` scoping.
@@ -222,6 +223,24 @@ ERC-8299 §9.3 defines `intended_verifier` as the **consuming proof-verifier ins
 2. **ERC-8274 path:** if an `IProofVerifier` (attestation/judgment) sits between verdict and release, `intended_verifier` MUST name that verifier instance, or the verifier MUST report refuted per §9.3.
 
 `actionId` (keccak256) and `rawProposalHash` (SHA-256) commit to the **same preimage bytes** under different hashes and are never equal. Linking on-chain EIP-712 to off-chain `verdictHash` requires `escrow_verdict_digest` in the JCS preimage (profile proposal; not prescribed by ERC-8299).
+
+### 4.2 Signed revision & expiry sequence (replayable ECDSA vectors)
+
+To allow independent replay of **signature authentication**, **expiry-first precedence** (§2.4), and **expiry asymmetry** (`DENY` blocking even after `expiresAt`), the three signed `EscrowVerdict` messages below reuse the same `actionId`, `policyHash`, `evidenceRoot`, and EIP-712 domain (`name: "EscrowPreExecutionVerdict"`, `version: "0.3"`, `chainId: 1`, `verifyingContract: 0x1111...1111`, `domainSeparator = 0x3f172de3...09ad47`) from §4.1, signed by the well-known public **test-only** Foundry/Anvil Account #1 key:
+
+```
+expectedVerifier = 0x70997970C51812dc3A010C7d01b50e0d17dc79C8
+testPrivateKey   = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d  (TEST-ONLY, public Anvil #1)
+evalTimestamp    = 1796650000  (block.timestamp at which all three submissions are evaluated)
+```
+
+All three signatures are 65-byte low-`s` ECDSA (`v = 27`), generated with Foundry `cast` and independently verified with Python `eth_account.Account.recover_message` (recovering `0x70997970C51812dc3A010C7d01b50e0d17dc79C8` on all three):
+
+| Step | Fields (`verdict`, `revision`, `issuedAt`, `expiresAt`) | EIP-712 `digest` & `signature` | Expected state at `t = 1796650000` |
+|---|---|---|---|
+| **A** | `ALLOW (1)`, `rev = 1`, `issuedAt = 1796600000`, `expiresAt = 1796686400` *(live)* | `digest`: `0x311d08cbf5f94fbe20bc1e758e811775a1c8a8a6bda5ca3a4e8e5a80dac2ab01`<br>`sig`: `0x206738b50deb22d89b8d710580fb54d2112c1bb719b349c878ad121473dfa38800d99b012af7a528c0fefafdb978b6efa31baddc580fbc04efbaaa529ecf0b461b` | **Accepted** (initializes `EMPTY` → `stored = (rev 1, ALLOW, conflicted = false)`). `release` permitted (subject to `challengeWindow` & `refundAfter`). |
+| **B** | `ALLOW (1)`, `rev = 2`, `issuedAt = 1796610000`, `expiresAt = 1796640000` *(expired)* | `digest`: `0x40bb7904113d9d1ed74f2dd4d3a7083ed5b116b146b2713892465f63319b0bf6`<br>`sig`: `0x18ea79f3f19822eb86414c915b2ef559cee7527844b946e6e7496463f2c17238579f80eda4bca09b2971d3b539e789f58f709f4f262ea8de0fbb46cae43101ec1b` | **Rejected** before revision comparison (expiry-first). `stored` remains `(rev 1, ALLOW)` — live permission is **not** displaced. |
+| **C** | `DENY (2)`, `rev = 2`, `issuedAt = 1796620000`, `expiresAt = 1796645000` *(expired)* | `digest`: `0x7188252eb1977286a3bb3e2c8e8546cd5c9877388453800f30ce96e0e4ba6954`<br>`sig`: `0x39ef31348350dc29ad6834dc1d57a81f72051d9a277ac98bf0aa9b610d53707a5debe26a3f9662e07ee4684eb4eb0eccea864eafcd0646474255314869dc8f831b` | **Accepted** despite `expiresAt <= t` (expiry asymmetry). Replaces `stored` with `(rev 2, DENY, conflicted = false)`; `release` MUST revert. |
 
 ---
 
