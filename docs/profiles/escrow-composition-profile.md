@@ -94,11 +94,12 @@ Require on acceptance: `issuedAt < expiresAt`. The escrow does **not** interpret
   - **`ALLOW` with `expiresAt <= block.timestamp`:** reject **before** revision comparison (expiry-first precedence). An expired `ALLOW` MUST NOT displace a live stored permission and MUST NOT mark an equal-revision stored record `conflicted`. Expiry limits how long a **permission** lasts.
   - **`DENY` or `UNCERTAIN` at `r >= stored`:** accept even if `expiresAt` has passed (participating in equal-revision conflict marking at `r == stored`, and replacing/blocking at `r > stored`). A withdrawal of permission MUST NOT lapse by the clock alone. Otherwise a late higher `DENY` with a short expiry could arrive “expired,” leave the old `ALLOW` in force, and pay out — fail-open on the path the revision rule exists for.
 - Store **one current record per `actionId`**: `(revision, verdict, expiresAt, evidenceRoot, verdictDigest, acceptedAt, conflicted)`.
+- **First verdict & revision floor:** `revision` MUST be `>= 1` (`revision == 0` MUST be rejected, keeping `0` reserved for the uninitialized/empty state). When no record is stored yet (`EMPTY`), the first authentic submission that passes signer, policy, `revision >= 1`, `issuedAt < expiresAt`, and expiry-first (`ALLOW`) checks initializes the record with `acceptedAt = block.timestamp` and `conflicted = false`.
 - **Identical content** (same revision) means equality of the full signed payload fields that affect authorization: `verdict`, `expiresAt`, `evidenceRoot`, and `issuedAt`. Same revision with any of those differing → `conflicted` (fail-closed; blocks release until a higher unambiguous revision clears it).
-- Acceptance by revision `r` (evaluated **after** rejecting any expired `ALLOW`):
+- Acceptance by revision `r` when a record is already stored (evaluated **after** `revision >= 1` and rejecting any expired `ALLOW`):
   1. `r` **lower** than stored: ignore.
   2. `r` **equal**: identical → no-op; different → mark `conflicted`.
-  3. `r` **higher**: replace stored record and clear `conflicted` (including expired `DENY` / `UNCERTAIN`).
+  3. `r` **higher**: replace stored record, set `acceptedAt = block.timestamp`, and clear `conflicted` (including expired `DENY` / `UNCERTAIN`).
 - A higher accepted revision of any kind supersedes a lower one (including `UNCERTAIN` over earlier `ALLOW` — fail-closed). A later unambiguous **non-expired** `ALLOW` at higher revision may lift a block from earlier `DENY` / `UNCERTAIN` / conflict. *(Explicit design choice.)*
 - Once `consumed[actionId]` is `true` (after `release` or `refund`), **`submitVerdict` MUST revert**. No audit-only overwrite of the terminal path (audit consistency).
 
@@ -125,7 +126,7 @@ This is **deterministic for stored state**. It is **not** a guarantee that every
 8. Set `consumed[actionId] = true` (**after all checks, before external call**)
 
 **Interactions:**
-9. Transfer `amount` of `token` to `recipient` *(token return-value handling, SafeERC20 wrapping, and fee-on-transfer / exact recipient-credit guarantees are owned by the underlying escrow/token layer)*
+9. Transfer `amount` of `token` to `recipient` *(token return-value handling, SafeERC20 wrapping, and fee-on-transfer / exact recipient-credit guarantees are owned by the underlying escrow/token layer; if that layer reports a transfer failure, `release` MUST revert in full so `consumed[actionId]` remains `false` and no execution event is emitted)*
 10. Emit an **unsigned escrow execution event** carrying event-native fields: `actionId`, `revision`, `verdictDigest` (EIP-712 digest that authorized release), and `executedActionHash`. *(Solidity cannot read its enclosing transaction hash or final log index during execution; auditors bind the event to `txHash` and `logIndex` from the enclosing transaction receipt metadata for ordering.)*
 
 This execution event is **not** an ERC-8299 §9.5 `JudgmentExecutionAttestation` (that struct is EIP-712-signed by the executing-side attestor and carries a fixed field set). This profile’s record is an escrow-native audit log. Optional later composition may wrap the same hashes into a full §9.5 attestation; that is out of scope for v0.4.3.
@@ -134,7 +135,7 @@ This execution event is **not** an ERC-8299 §9.5 `JudgmentExecutionAttestation`
 
 Boundary (exact, non-overlapping):
 - `block.timestamp < refundAfter` → only `release` (subject to §2.6)
-- `block.timestamp >= refundAfter` and `consumed[actionId] == false` → anyone may `refund(payoutId)` → set `consumed`, send funds to `refundTo`
+- `block.timestamp >= refundAfter` and `consumed[actionId] == false` → anyone may `refund(payoutId)` → set `consumed[actionId] = true`, transfer funds to `refundTo` *(if the underlying transfer fails, `refund` MUST revert in full so `consumed[actionId]` remains `false` and the refund remains retryable)*
 
 If a stored `ALLOW` has `expiresAt > refundAfter`, it is useless after `refundAfter` (only refund remains). A `conflicted` record does **not** shorten `refundAfter` in this profile (fail-closed until timeout unless a higher clear revision arrives).
 
@@ -149,7 +150,7 @@ If a stored `ALLOW` has `expiresAt > refundAfter`, it is useless after `refundAf
 3. **Single-use is escrow path state** — persistent `consumed[actionId]`. ERC-8354 nullifier is analogous persistent state. ERC-8273 transient auth is **not** cross-tx single-use.
 4. **Acceptance time is on-chain** — effect when the escrow stores the verdict, not when `issuedAt` claims it was signed.
 5. **Audit ordering needs the execution event** — same-block timestamps are not enough; use revision, verdictDigest, tx/log index.
-6. **EIP-712 domain version** — domain name `EscrowPreExecutionVerdict`, version string bumps with profile version; old signatures intentionally invalid after a domain version change.
+6. **EIP-712 domain version** — the signature domain (`name: "EscrowPreExecutionVerdict"`) is versioned **independently of prose draft revisions** and is pinned to **`version: "0.3"`** for this profile schema; it bumps only on breaking changes to the `EscrowVerdict` signing schema (which intentionally invalidates prior signatures).
 
 ---
 
@@ -161,7 +162,7 @@ If a stored `ALLOW` has `expiresAt > refundAfter`, it is useless after `refundAf
 
 ### 4.1 Test vector (EXAMPLE only, nothing deployed)
 
-Cross-checked: `node` + ethers 6.17.0, Python `eth-abi` + pycryptodome, Foundry `cast`. SHA-256 also reproduces ERC-8299 Test Case 5 published values. *(Note: this example contains digest/hash reproduction only and carries no signature bytes; digest reproduction is not signature authentication.)*
+Cross-checked: `node` + ethers 6.17.0 and Python `eth-abi` + pycryptodome (independent review package, where Foundry/EVM remained `NOT_RUN`), plus an author-side local Foundry `cast` hash check on 2026-12-08. SHA-256 also reproduces ERC-8299 Test Case 5 published values. *(Note: this example contains digest/hash reproduction only and carries no signature bytes; digest reproduction is not signature authentication.)*
 
 **Inputs**
 
