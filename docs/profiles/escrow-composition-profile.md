@@ -1,0 +1,241 @@
+# Working-Group Proposal (Draft v0.4.2): Third-Party Pre-Execution Composition Profile for Escrows
+
+> **Status:** Draft v0.4.2 — WG feedback incorporated (`TMerlini` pre-read, `pipavlo82` on base rule + expiry asymmetry). Planned durable copy: PR to `trustless-ai/agent-ercs`.
+> **Target audience:** `trustless-ai` working group (`TMerlini`, `JimmyShi22`, `zexoverz`, `damonzwicker`, `babyblueviper1`, `pipavlo82`). *(Authors of ERC-8273 and ERC-8354 outside the WG may be pinged separately.)*
+> **Scope:** A **composition profile over existing ERC drafts** (`ERC-8299 §9`, `ERC-8274`, `ERC-8301`, `ERC-8273`, `ERC-8354`), grounded in one end-to-end escrow scenario. **Not a new ERC.**
+> **Pinned ERC text (read-only check):** `ethereum/ERCs` master, queried 2026-12-08 — ERC-8299 (`e216d508ae4c`, §9 SHA-256/JCS as on eips.ethereum.org), ERC-8274, ERC-8301, ERC-8273, ERC-8354. Older forum keccak256 variants of WYRIWE judgment hashes are **out of scope**.
+> **Changes from v0.4.1:** expiry asymmetry — expired `ALLOW` cannot displace a live permission; higher-revision `DENY`/`UNCERTAIN` still blocks even if `expiresAt` has passed (§2.4, §2.6); base rule affirmed as stored-state only; `challengeWindow` recommended default above a value threshold; stronger paths clarified (8273 atomic ≠ post-ALLOW revision; two-phase = challengeWindow + second call); explicit line that **no path covers a verdict revised after payout**.
+
+> **Durable copy location:** `trustless-ai/agent-ercs` — `docs/profiles/escrow-composition-profile.md`  
+> **WG thread:** Telegram *Escrow Composition Profile* (opened by @TMerlini for @Raulj1980)  
+> **Status:** Discussion draft / composition profile — **not** a new ERC and **not** a production base implementation.
+
+---
+
+## 1. Why a Composition Profile Instead of a New ERC
+
+When an organization supervises its own agent, an internal critic plus a local policy gateway is usually enough. External assurance is only needed when a **third party** (counterparty, escrow, insurer, marketplace, or auditor) must decide whether to release value based on a verification check it did not run itself.
+
+Most of the required primitives already exist as ERC drafts:
+
+| Existing ERC | Author(s) | What It Already Solves |
+|---|---|---|
+| **ERC-8299 §9** (WYRIWE, Judgment Composition) | TMerlini, TruthAnchor-AI, damonzwicker, JimmyShi22, babyblueviper1 | Separates `rawProposalHash`, `verdictHash` (`sha256(JCS(verdict_preimage))`), and `executedActionHash`. Distinguishes the **validator's verdict signature** from the **executing-side attestor's `JudgmentExecutionAttestation`**. States that a distinct validator key is not an independent validator. |
+| **ERC-8274** (`IProofVerifier`) | JimmyShi22, damonzwicker, TMerlini, babyblueviper1 | Swappable proof-verification interface. `verify()` returns `true` for a valid proof and `false` for an invalid proof; if verification cannot be completed, it reverts. Content-agnostic: a validly signed rejection verifies as `true`, just like a validly signed approval. |
+| **ERC-8301** (`IAgentWorkflow`) | JimmyShi22, zexoverz | Anchors multi-step agent tasks/replies. Scoping by `operationKey = keccak256(abi.encode(workflowRunId, replier, operationId))` is **RECOMMENDED** (an equivalent nested mapping is also conformant); first accepted submission binds the operation to a canonical `replyHash`. |
+| **ERC-8273** (Attestation-Gated Agentic Actions) | Yunan Li, rickzha610, xrqin, eversmile12 | Atomic `attestAndCall`. Active authorization lives in EIP-1153 transient storage and is cleared at end of transaction; persistent records are audit-only. Non-zero `actionDigest` binds target, selector, args, and a nonce. |
+| **ERC-8354** (Confidential Agent Policy Verdicts) | mzf11125, zexoverz, WeissCurry | Pre-execution allow/deny via ZK proof against a private policy (ERC-7812 root public). Binds agent, action commitment, executor, exclusive expiry, single-use nullifier (`consume`). **Enum note:** ERC-8354 uses `decision` 0 = DENY, 1 = ALLOW (no `UNCERTAIN`). This profile's local enum is 0 = UNCERTAIN, 1 = ALLOW, 2 = DENY — **not 1:1**. |
+
+*(Related WG context: ERC-8373 escrow-custody discussion — Pavlo's separation of **binding validity / current ownership / execution authorization** maps cleanly onto this profile's `actionId` / `expectedVerifier` / `actor`, though 8373 is about key custody, not verdict-gated release.)*
+
+**What is still underspecified at the composition boundary:** how a relying contract combines these pieces into a **deterministic, replay-safe execution decision** for the **state it has stored**, when an external verifier signs `ALLOW`, `DENY`, or `UNCERTAIN` and may revise later.
+
+**Explicit non-claim:** This profile does **not** claim that every signed `DENY` prevents payout, that address separation proves organizational independence, or that a binding hash proves sound judgment.
+
+---
+
+## 2. End-to-End Escrow Scenario
+
+### 2.1 Setup (escrow-owned trust rules)
+
+When creating payout `payoutId`, the escrow locks (immutable for that payout):
+- `expectedVerifier` — verifier the escrow trusts (set by counterparty/escrow policy, never by the actor at execution time),
+- `expectedPolicyHash` — policy/mandate commitment required for release,
+- `actor` — account authorized to call `release`,
+- `refundTo` and **`refundAfter`** — mandatory liveness path (`refundAfter > 0` and `refundAfter > block.timestamp` at creation),
+- optionally `challengeWindow` — delay after accepting `ALLOW` before payout may run (§5). **Recommended default above a deployer-chosen value threshold** (gives a superseding `DENY` time to land); may be 0 only for low-value / experimental deployments,
+- payout parameters `(recipient, token, amount)`.
+
+### 2.2 Action identity derived by the escrow (never trusted from caller input)
+
+```solidity
+actionId = keccak256(abi.encode(
+    block.chainid,
+    address(this),   // escrow contract
+    payoutId,
+    actor,
+    recipient,
+    token,
+    amount
+));
+```
+
+Including `actor` in `actionId` binds the verdict to the authorized actor; it does **not** authenticate the caller of `release` (§2.6).
+
+### 2.3 Verdict signed by the verifier
+
+```solidity
+enum Verdict {
+    UNCERTAIN, // 0: fail-closed default
+    ALLOW,     // 1: explicit release approval
+    DENY       // 2: explicit block
+}
+
+struct EscrowVerdict {
+    bytes32 actionId;     // derived deterministically from the escrow payout
+    bytes32 policyHash;   // policy or mandate evaluated
+    bytes32 evidenceRoot; // commitment to the evidence set inspected (audit binding only)
+    address verifier;     // must match expectedVerifier
+    Verdict verdict;      // UNCERTAIN (0), ALLOW (1), or DENY (2)
+    uint64  revision;     // monotonic revision per (actionId, verifier)
+    uint64  issuedAt;     // off-chain claim; not used for on-chain ordering
+    uint64  expiresAt;    // exclusive expiry vs block.timestamp
+}
+```
+
+Require on acceptance: `issuedAt < expiresAt`. The escrow does **not** interpret `evidenceRoot` content; soundness of judgment remains empirical/off-chain.
+
+### 2.4 Submission and acceptance of verdicts
+
+- **Anyone may submit** a verdict signed by `expectedVerifier` (ECDSA over the EIP-712 digest in §4.1; implementations SHOULD use a standard low-`s` recover path, e.g. OpenZeppelin ECDSA). Accept only if the recovered signer is `expectedVerifier` and `policyHash == expectedPolicyHash`.
+- **Expiry asymmetry (permission vs withdrawal of permission):**
+  - **`ALLOW` with `expiresAt <= block.timestamp`:** reject (do not store). An expired higher `ALLOW` MUST NOT displace a still-valid stored permission. Expiry limits how long a **permission** lasts.
+  - **`DENY` or `UNCERTAIN` at a higher revision:** accept and store **even if `expiresAt` has passed**. A withdrawal of permission MUST NOT lapse by the clock alone. Otherwise a late higher `DENY` with a short expiry could arrive “expired,” leave the old `ALLOW` in force, and pay out — fail-open on the path the revision rule exists for.
+- Store **one current record per `actionId`**: `(revision, verdict, expiresAt, evidenceRoot, verdictDigest, acceptedAt, conflicted)`.
+- **Identical content** (same revision) means equality of the full signed payload fields that affect authorization: `verdict`, `expiresAt`, `evidenceRoot`, and `issuedAt`. Same revision with any of those differing → `conflicted` (fail-closed; blocks release until a higher unambiguous revision clears it).
+- Acceptance by revision `r`:
+  1. `r` **lower** than stored: ignore.
+  2. `r` **equal**: identical → no-op; different → mark `conflicted`.
+  3. `r` **higher**:
+     - if `verdict == ALLOW` and `expiresAt <= block.timestamp`: reject (do not replace),
+     - else: replace stored record, clear `conflicted` (including expired `DENY` / `UNCERTAIN`).
+- A higher accepted revision of any kind supersedes a lower one (including `UNCERTAIN` over earlier `ALLOW` — fail-closed). A later unambiguous **non-expired** `ALLOW` at higher revision may lift a block from earlier `DENY` / `UNCERTAIN` / conflict. *(Explicit design choice.)*
+- Once `consumed[actionId]` is `true` (after `release` or `refund`), **`submitVerdict` MUST revert**. No audit-only overwrite of the terminal path (audit consistency).
+
+### 2.5 When a superseding verdict takes effect
+
+**Base rule (affirmed):** `release` uses only the **latest accepted, non-expired (for ALLOW), non-conflicted** record the escrow has stored. Same property as deciding from the log rather than from off-chain intent.
+
+This is **deterministic for stored state**. It is **not** a guarantee that every signed `DENY` stops funds. A `DENY` that never reaches the escrow before `release` (or is ordered after `release` in the same block / by the sequencer) cannot affect that payout. Ordering is transaction-index / MEV-sensitive, not only wall-clock.
+
+**No path in this profile covers a verdict revised after payout.** `challengeWindow`, atomic ERC-8273 `attestAndCall`, and two-phase release only affect what can land **before** funds move.
+
+### 2.6 `release(payoutId)` — Checks, Effects, Interactions
+
+**Checks (in order):**
+1. `consumed[actionId] == false`
+2. `msg.sender == actor` (relayer path would need separate EIP-712 auth by `actor`, as ERC-8354 does for `executor`)
+3. Stored record exists and is not `conflicted`
+4. Stored `verdict == ALLOW` (`DENY` and `UNCERTAIN` never release — including when their `expiresAt` has passed; withdrawal of permission does not expire into a prior `ALLOW`)
+5. `block.timestamp < stored expiresAt` **only when stored verdict is `ALLOW`** (permission expiry). If the stored record is `DENY` / `UNCERTAIN` / `conflicted`, release stays blocked regardless of `expiresAt`.
+6. If `challengeWindow > 0`: `block.timestamp >= acceptedAt + challengeWindow`
+7. `block.timestamp < refundAfter`
+
+**Effects:**
+8. Set `consumed[actionId] = true` (**after all checks, before external call**)
+
+**Interactions:**
+9. Transfer `amount` of `token` to `recipient`
+10. Emit an **unsigned escrow execution event** recording at least: `actionId`, `revision`, `verdictDigest` (EIP-712 digest that authorized release), `executedActionHash`, and the releasing transaction identity (tx hash / log index for audit ordering)
+
+This execution event is **not** an ERC-8299 §9.5 `JudgmentExecutionAttestation` (that struct is EIP-712-signed by the executing-side attestor and carries a fixed field set). This profile’s record is an escrow-native audit log. Optional later composition may wrap the same hashes into a full §9.5 attestation; that is out of scope for v0.4.2.
+
+### 2.7 Verifier liveness: mandatory timeout and refund
+
+Boundary (exact, non-overlapping):
+- `block.timestamp < refundAfter` → only `release` (subject to §2.6)
+- `block.timestamp >= refundAfter` and `consumed[actionId] == false` → anyone may `refund(payoutId)` → set `consumed`, send funds to `refundTo`
+
+If a stored `ALLOW` has `expiresAt > refundAfter`, it is useless after `refundAfter` (only refund remains). A `conflicted` record does **not** shorten `refundAfter` in this profile (fail-closed until timeout unless a higher clear revision arrives).
+
+**Key compromise:** `expectedVerifier` is fixed per payout. A compromised key can forge `ALLOW` or grief with `DENY` until refund. Mitigation is off-chain process + optional `challengeWindow` + new `expectedVerifier` on future payouts (no on-chain rotation of the locked verifier for an open payout). Unexpected revision jumps SHOULD be monitored off-chain.
+
+---
+
+## 3. Explicit Trust and Security Boundaries
+
+1. **Address separation ≠ organizational independence** — two keys only; trust policy is the escrow’s.
+2. **Binding ≠ judgment quality** — `evidenceRoot` / `verdictHash` bind *what* was committed, not that it was judged soundly.
+3. **Single-use is escrow path state** — persistent `consumed[actionId]`. ERC-8354 nullifier is analogous persistent state. ERC-8273 transient auth is **not** cross-tx single-use.
+4. **Acceptance time is on-chain** — effect when the escrow stores the verdict, not when `issuedAt` claims it was signed.
+5. **Audit ordering needs the execution event** — same-block timestamps are not enough; use revision, verdictDigest, tx/log index.
+6. **EIP-712 domain version** — domain name `EscrowPreExecutionVerdict`, version string bumps with profile version; old signatures intentionally invalid after a domain version change.
+
+---
+
+## 4. Mapping to Existing ERCs
+
+- **Atomic path:** ERC-8273 `attestAndCall` can bundle attestation + execution in one tx when the verifier is attestor; escrow still needs persistent `consumed` for cross-tx single use.
+- **Confidential policy path (analogy):** ERC-8354 supplies ZK + `consume` + exclusive expiry when policy text must stay private. Mapping into this profile is an **alternate entry** (proof + nullifier instead of EIP-712 `submitVerdict`), not a field-for-field composition. `UNCERTAIN` has no ERC-8354 equivalent — treat missing/failed proof as non-`ALLOW` (fail-closed).
+- **Audit / provenance:** ERC-8299 §9 hashes + validator verdict signature vs executing-side §9.5 attestation. ERC-8301 anchors multi-step replies under RECOMMENDED `operationKey` scoping.
+
+### 4.1 Test vector (EXAMPLE only, nothing deployed)
+
+Cross-checked: `node` + ethers 6.17.0, Python `eth-abi` + pycryptodome, Foundry `cast`. SHA-256 also reproduces ERC-8299 Test Case 5 published values.
+
+**Inputs**
+
+```
+chainId=1
+escrow=0x1111111111111111111111111111111111111111
+payoutId=0x0000000000000000000000000000000000000000000000000000000000000007
+actor=0x2222222222222222222222222222222222222222
+recipient=0x3333333333333333333333333333333333333333
+token=0x4444444444444444444444444444444444444444
+amount=1000000000
+verifier=0x5555555555555555555555555555555555555555
+verdict=ALLOW (1), revision=1
+issuedAt=1796600000, expiresAt=1796686400
+```
+
+**Step 1 — `actionId` (keccak256 of 224-byte `abi.encode`)**
+
+```
+actionId = 0x4ee6139cecbdeb4ba4339204809d36b7789f59005adcf4a81af2f89f6a02d25b
+```
+
+**Step 2 — EIP-712 digest (verifier signs)**
+
+```
+domain = { name: "EscrowPreExecutionVerdict", version: "0.3", chainId: 1, verifyingContract: escrow }
+// domain version "0.3" kept for vector continuity with recomputed peer checks; profile doc version is 0.4.1
+type = EscrowVerdict(bytes32 actionId,bytes32 policyHash,bytes32 evidenceRoot,address verifier,uint8 verdict,uint64 revision,uint64 issuedAt,uint64 expiresAt)
+policyHash   = 0xdcdb689e91bc7d5fb5b93a2b9718623f035bb3067314b9ed5534da415dfb0a88
+evidenceRoot = 0xaa45883f253748cb44fdb3d0937f72cabfad5b7865a7668172943a3f73f8032d
+domainSeparator = 0x3f172de369fe2d368d8e53eb257ca6e80239d0b9a6baf4ce2257b0e52509ad47
+structHash      = 0x5dbed1cc3862a548c645a1390249199d1206cb13b4c91fa4d2fbd29516c7f951
+digest          = 0x5801fd4413973b7654663b44579f08a14260e2fb819c37870ce9022062aff214
+```
+
+**Step 3 — ERC-8299 §9.1 hashes (SHA-256)**
+
+| Hash | Bytes | Value |
+|---|---|---|
+| `rawProposalHash` | same 224-byte actionId preimage | `0xf6ef616ea516f0d37986b7bd176f3ae9ae9a463371e503e945b2315ebb85f56a` |
+| `verdictHash` | JCS `verdict_preimage` below | `0xc950efe428e4ead10f2b8703b9bb16d2f4cd5a5ad72cd2ee25c5210625b46a79` |
+| `executedActionHash` | JCS `executed_action_record` below | `0xfed2a64d0ad0a5adb07a689b5487bd204d25c66fe0787357835953794f48de95` |
+
+```
+verdict_preimage (JCS):
+{"artifact_hash":"0xf6ef616ea516f0d37986b7bd176f3ae9ae9a463371e503e945b2315ebb85f56a","escrow_verdict_digest":"0x5801fd4413973b7654663b44579f08a14260e2fb819c37870ce9022062aff214","intended_verifier":"eip155:1:0x1111111111111111111111111111111111111111","policy_hash":"0xdcdb689e91bc7d5fb5b93a2b9718623f035bb3067314b9ed5534da415dfb0a88","revision":1,"verdict":"ALLOW"}
+decision_ref_preimage_fields = ["artifact_hash","escrow_verdict_digest","intended_verifier","policy_hash","revision","verdict"]
+
+executed_action_record (JCS):
+{"action_id":"0x4ee6139cecbdeb4ba4339204809d36b7789f59005adcf4a81af2f89f6a02d25b","amount":"1000000000","chain_id":1,"escrow":"0x1111111111111111111111111111111111111111","escrow_verdict_digest":"0x5801fd4413973b7654663b44579f08a14260e2fb819c37870ce9022062aff214","payout_id":"0x0000000000000000000000000000000000000000000000000000000000000007","recipient":"0x3333333333333333333333333333333333333333","revision":1,"token":"0x4444444444444444444444444444444444444444"}
+```
+
+**`intended_verifier` (honest framing vs ERC-8299 §9.3):**  
+ERC-8299 §9.3 defines `intended_verifier` as the **consuming proof-verifier instance**. An escrow that checks EIP-712 itself is **not** an `IProofVerifier`. This profile therefore treats the field in two documented ways:
+
+1. **Direct-escrow path (this vector):** the escrow is the relying consumer of the EIP-712 verdict. The profile **deliberately** puts the escrow CAIP-10 address in `intended_verifier` as a **consumer binding for this composition**, not as a claim that the escrow implements ERC-8274. A strict §9.3 checker that expects an `IProofVerifier` address would report **refuted** — that is expected unless an 8274 verifier sits in the path.
+2. **ERC-8274 path:** if an `IProofVerifier` (attestation/judgment) sits between verdict and release, `intended_verifier` MUST name that verifier instance, or the verifier MUST report refuted per §9.3.
+
+`actionId` (keccak256) and `rawProposalHash` (SHA-256) commit to the **same preimage bytes** under different hashes and are never equal. Linking on-chain EIP-712 to off-chain `verdictHash` requires `escrow_verdict_digest` in the JCS preimage (profile proposal; not prescribed by ERC-8299).
+
+---
+
+## 5. Working-group positions (v0.4.2)
+
+**Base rule (accepted direction):** `release` decides from the latest record the escrow has accepted into storage — the only rule it can decide from its own state (same “decide from the log, not from intent” property). A signed verdict the escrow has not stored before successful `release` does not reverse that payout.
+
+**Expiry asymmetry (accepted direction, per WG feedback):** Expiry limits how long a **permission (`ALLOW`)** lasts. A higher-revision **`DENY` / `UNCERTAIN` still blocks** even if its `expiresAt` has passed; expired higher `ALLOW`s still must not displace a live permission.
+
+**Stronger paths before funds move:**
+- **`challengeWindow` as the recommended default above a value threshold** — only option that gives a superseding `DENY` time to land after an `ALLOW` is accepted (verifier must still observe the chain).
+- **Atomic ERC-8273 `attestAndCall`** closes the gap **within one transaction**; it does **not** help with a revision signed **after** the `ALLOW`.
+- **Two-phase announce/execute** is effectively a `challengeWindow` with an explicit second call.
+- **None of the above cover a verdict revised after payout.** That limit is a hard non-claim of this profile.
+
+**Remaining open for implementers / PR discussion:** concrete threshold units for default `challengeWindow`, and whether high-value deployments should forbid `challengeWindow == 0` at the factory level.
+
+Durable copy: PR to `trustless-ai/agent-ercs` when the group is ready. Vector replay welcome on that PR.
