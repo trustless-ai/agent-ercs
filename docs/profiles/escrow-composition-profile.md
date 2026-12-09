@@ -1,10 +1,10 @@
-# Working-Group Proposal (Draft v0.4.3): Third-Party Pre-Execution Composition Profile for Escrows
+# Working-Group Proposal (Draft v0.4.4): Third-Party Pre-Execution Composition Profile for Escrows
 
-> **Status:** Draft v0.4.3 — WG feedback (`TMerlini`, `pipavlo82`) + independent adversarial review clarifications (`ITERATE / Production HOLD`) incorporated.
+> **Status:** Draft v0.4.4 — WG feedback (`TMerlini`, `pipavlo82`, `babyblueviper1`, `JimmyShi22`, `Echo-Merlini`, `Chuggie T`) + independent adversarial review clarifications (`ITERATE / Production HOLD`) incorporated.
 > **Target audience:** `trustless-ai` working group (`TMerlini`, `JimmyShi22`, `zexoverz`, `damonzwicker`, `babyblueviper1`, `pipavlo82`). *(Authors of ERC-8273 and ERC-8354 outside the WG may be pinged separately.)*
-> **Scope:** A **composition profile over existing ERC drafts** (`ERC-8299 §9`, `ERC-8274`, `ERC-8301`, `ERC-8273`, `ERC-8354`), grounded in one end-to-end escrow scenario. **Not a new ERC.**
-> **Pinned ERC text (read-only check):** `ethereum/ERCs` master (`26d98cf60817`), queried 2026-12-08 — ERC-8299 (`e216d508ae4c`, §9 SHA-256/JCS as on eips.ethereum.org), ERC-8274, ERC-8301, ERC-8273, ERC-8354. Older forum keccak256 variants of WYRIWE judgment hashes are **out of scope**.
-> **Changes from v0.4.2:** explicit expiry-first precedence on `r == stored` for expired `ALLOW` (A-01); EVM-native execution event fields with `txHash` / `logIndex` sourced from off-chain receipt metadata (A-03); funding accounting and ERC-20 transfer/fee-on-transfer semantics explicitly delegated to the underlying escrow/token contract (A-08/A-09); `challengeWindow` threshold unit & enforcement assigned to deployer/factory policy (A-02); explicit note that §4.1 vector carries no signature bytes (digest reproduction ≠ signature authentication) and preserves ERC-8354 adapter boundary (A-05).
+> **Scope:** A **composition profile over existing ERC drafts** (`ERC-8183`, `ERC-8299 §9`, `ERC-8274`, `ERC-8301`, `ERC-8273`, `ERC-8354`), grounded in one end-to-end escrow scenario. **Not a new ERC.**
+> **Pinned ERC text (read-only check):** `ethereum/ERCs` master (`26d98cf60817`), queried 2026-12-08 — ERC-8183, ERC-8299 (`e216d508ae4c`, §9 SHA-256/JCS as on eips.ethereum.org), ERC-8274, ERC-8301, ERC-8273, ERC-8354. Older forum keccak256 variants of WYRIWE judgment hashes are **out of scope**.
+> **Changes from v0.4.3:** added three-layer separation (Verification / Judgment / Execution, §2.3), terminal-verdict settlement boundary for ERC-8183 evaluators (§2.5), ERC-8183 enhancement framing and optional conjunctive ERC-8354 AND-gate variant (§4), and §4.2 clarifications (raw EIP-712 digest recovery vs EIP-191, verifier address change from §4.1, and link to CC0 Foundry replay). Zero changes to §4.1 or §4.2 hashes/digests/signatures.
 
 > **Durable copy location:** `trustless-ai/agent-ercs` — `docs/profiles/escrow-composition-profile.md`  
 > **WG thread:** Telegram *Escrow Composition Profile* (opened by @TMerlini for @Raulj1980)  
@@ -87,6 +87,11 @@ struct EscrowVerdict {
 
 Require on acceptance: `issuedAt < expiresAt`. The escrow does **not** interpret `evidenceRoot` content; soundness of judgment remains empirical/off-chain.
 
+**Layer separation (Verification vs. Judgment vs. Execution):**
+- **Verification layer (`ERC-8274`):** verifies input authenticity, computational correctness, signatures, and proof/evidence validity.
+- **Judgment layer (open implementation):** evaluates verified evidence against policies and business rules to reach a decision — open to single-verifier signing, multi-party voting, commit-reveal, AI fallback, or dispute resolution.
+- **Execution & settlement layer (`ERC-8183` / escrow):** enforces deterministic fund movement and terminal settlement, with **`ERC-8301`** coordinating asynchronous agent/human workflows across layers.
+
 ### 2.4 Submission and acceptance of verdicts
 
 - **Anyone may submit** a verdict signed by `expectedVerifier` (ECDSA over the EIP-712 digest in §4.1; implementations SHOULD use a standard low-`s` recover path, e.g. OpenZeppelin ECDSA). Accept only if the recovered signer is `expectedVerifier` and `policyHash == expectedPolicyHash`.
@@ -110,6 +115,10 @@ Require on acceptance: `issuedAt < expiresAt`. The escrow does **not** interpret
 This is **deterministic for stored state**. It is **not** a guarantee that every signed `DENY` stops funds. A `DENY` that never reaches the escrow before `release` (or is ordered after `release` in the same block / by the sequencer) cannot affect that payout. Ordering is transaction-index / MEV-sensitive, not only wall-clock.
 
 **No path in this profile covers a verdict revised after payout.** `challengeWindow`, atomic ERC-8273 `attestAndCall`, and two-phase release only affect what can land **before** funds move.
+
+**Terminal-verdict boundary (ERC-8183 evaluator option vs. direct revisable escrow):**
+- **Terminal-verdict boundary (preferred when composing with ERC-8183):** In ERC-8183, `Completed` and `Rejected` are already irreversible terminal states (`reject` / `expire` is final). When this profile runs inside an ERC-8183 evaluator contract, `UNCERTAIN`, revisions, conflict handling, appeals, and `challengeWindow` remain **internal to the judgment/evaluator layer** before calling `complete()` or `reject()`: `ALLOW` finalizes to `complete()` only after `challengeWindow` elapses; `DENY` either finalizes immediately to `reject()` (strictest fail-closed) or remains revisable inside the evaluator until `expiredAt` if a policy allows explicit higher-revision re-authorization; if no final `ALLOW` lands before `expiredAt`, ERC-8183 `claimRefund()` handles liveness. The settlement boundary itself stays purely terminal and deterministic.
+- **Direct revisable-verdict escrow (§2.4–§2.5 above):** Lightweight fallback for standalone single-verifier escrows with no separate on-chain judgment contract, where `revision`, expiry asymmetry, conflict marking, and `challengeWindow` act directly on escrow storage.
 
 ### 2.6 `release(payoutId)` — Checks, Effects, Interactions
 
@@ -156,9 +165,11 @@ If a stored `ALLOW` has `expiresAt > refundAfter`, it is useless after `refundAf
 
 ## 4. Mapping to Existing ERCs
 
-- **Escrow / business lifecycle (ERC-8183 evaluator slot):** Rather than duplicating escrow plumbing, an **ERC-8183** job escrow can supply the underlying business lifecycle and settlement roles (`fund` / `submit` / `complete` / `reject`), while **ERC-8301** coordinates asynchronous agent/human workflows and this profile's revision, expiry-asymmetry, conflict, and `challengeWindow` state machine lives inside an **ERC-8183 evaluator contract** that decides whether settlement may proceed.
+- **Relation to ERC-8183 (enhancement, not replacement):** ERC-8183 supplies the job escrow lifecycle (`Open` → `Funded` → `Submitted` → terminal `Completed` / `Rejected` / `Expired`) and settlement roles, where only the evaluator may call `complete()` or `reject()` and `reason` is an optional hash. ERC-8183 intentionally leaves unspecified what the evaluator checked or how a third party recomputes it. This profile fills that evaluator-side gap with explicit action, policy, evidence, and temporal bindings so an independent third party can recompute what authorized settlement, while **ERC-8301** can coordinate asynchronous agent/human workflows across the verification, judgment, and execution layers.
 - **Atomic path:** ERC-8273 `attestAndCall` can bundle attestation + execution in one tx when the verifier is attestor; escrow still needs persistent `consumed` for cross-tx single use.
-- **Confidential policy path (analogy / separate adapter):** ERC-8354 supplies ZK + `consume` + exclusive expiry when policy text must stay private. Accepting ERC-8354 proofs requires a dedicated adapter contract (alternate entry via proof + nullifier instead of EIP-712 `submitVerdict`), not a field-for-field composition. `UNCERTAIN` has no ERC-8354 equivalent — any adapter MUST preserve the distinction between `UNCERTAIN` and ERC-8354 policy kinds and treat missing/failed proofs as non-`ALLOW` (fail-closed).
+- **Confidential policy path (ERC-8354 — two distinct optional adapter variants):** ERC-8354 supplies ZK + `consume` + exclusive expiry when policy text must stay private, and has no `UNCERTAIN` enum (`0 = DENY, 1 = ALLOW`). Two adapter patterns are possible (neither is a field-for-field composition):
+  1. **Conjunctive AND-gate adapter (recommended optional variant):** the EIP-712 verifier retains sole revision authority over the stored escrow record; at `release`, the adapter additionally requires `guard8354.consume(v, proof)` in the same transaction, binding `actionCommitment` to the exact payout and current `verdictDigest`. A valid proof can never override a stored `DENY`, `UNCERTAIN`, or `conflicted` record, and transfer failure rolls back both `consumed` and guard consumption atomically.
+  2. **Proof-only replacement adapter (out of scope / not specified here):** replacing EIP-712 `submitVerdict` entirely with proof + nullifier admission would require a separate authenticated revision/withdrawal protocol and MUST still preserve the distinction between `UNCERTAIN` and ERC-8354 policy kinds (fail-closed on missing/failed proofs).
 - **Audit / provenance:** ERC-8299 §9 hashes + validator verdict signature vs executing-side §9.5 attestation. ERC-8301 anchors multi-step replies under RECOMMENDED `operationKey` scoping.
 
 ### 4.1 Test vector (EXAMPLE only, nothing deployed)
@@ -190,7 +201,7 @@ actionId = 0x4ee6139cecbdeb4ba4339204809d36b7789f59005adcf4a81af2f89f6a02d25b
 
 ```
 domain = { name: "EscrowPreExecutionVerdict", version: "0.3", chainId: 1, verifyingContract: escrow }
-// domain version "0.3" kept for vector continuity with recomputed peer checks; profile doc version is 0.4.3
+// domain version "0.3" pinned independently of prose draft revisions (doc is v0.4.4)
 type = EscrowVerdict(bytes32 actionId,bytes32 policyHash,bytes32 evidenceRoot,address verifier,uint8 verdict,uint64 revision,uint64 issuedAt,uint64 expiresAt)
 policyHash   = 0xdcdb689e91bc7d5fb5b93a2b9718623f035bb3067314b9ed5534da415dfb0a88
 evidenceRoot = 0xaa45883f253748cb44fdb3d0937f72cabfad5b7865a7668172943a3f73f8032d
@@ -226,7 +237,7 @@ ERC-8299 §9.3 defines `intended_verifier` as the **consuming proof-verifier ins
 
 ### 4.2 Signed revision & expiry sequence (replayable ECDSA vectors)
 
-To allow independent replay of **signature authentication**, **expiry-first precedence** (§2.4), and **expiry asymmetry** (`DENY` blocking even after `expiresAt`), the three signed `EscrowVerdict` messages below reuse the same `actionId`, `policyHash`, `evidenceRoot`, and EIP-712 domain (`name: "EscrowPreExecutionVerdict"`, `version: "0.3"`, `chainId: 1`, `verifyingContract: 0x1111...1111`, `domainSeparator = 0x3f172de3...09ad47`) from §4.1, signed by the well-known public **test-only** Foundry/Anvil Account #1 key:
+To allow independent replay of **signature authentication**, **expiry-first precedence** (§2.4), and **expiry asymmetry** (`DENY` blocking even after `expiresAt`), the three signed `EscrowVerdict` messages below reuse the same `actionId`, `policyHash`, `evidenceRoot`, and EIP-712 domain (`name: "EscrowPreExecutionVerdict"`, `version: "0.3"`, `chainId: 1`, `verifyingContract: 0x1111...1111`, `domainSeparator = 0x3f172de3...09ad47`) from §4.1. Note that **`verifier` changes from `0x5555...5555` (§4.1) to the public test-only Foundry/Anvil Account #1 address (`0x7099...79C8`)**, which is why Step A's EIP-712 digest differs from §4.1 even though the remaining verdict fields match:
 
 ```
 expectedVerifier = 0x70997970C51812dc3A010C7d01b50e0d17dc79C8
@@ -234,7 +245,7 @@ testPrivateKey   = 0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b7
 evalTimestamp    = 1796650000  (block.timestamp at which all three submissions are evaluated)
 ```
 
-All three signatures are 65-byte low-`s` ECDSA (`v = 27`), generated with Foundry `cast` and independently verified with Python `eth_account.Account.recover_message` (recovering `0x70997970C51812dc3A010C7d01b50e0d17dc79C8` on all three):
+All three signatures are 65-byte low-`s` ECDSA (`v = 27`), signed over the **raw EIP-712 digest** (`cast wallet sign --no-hash`, matching Solidity `ECDSA.recover(digest, sig)` / Python `Account._recover_hash(digest, signature=sig)` or `Account.recover_message(encode_typed_data(...), signature=sig)` — **not** EIP-191 `encode_defunct`, which prefixes the digest and recovers a different address). Independently replayed across Python, Node/ethers, and a zero-dependency CC0 Foundry/EVM test (`solc 0.8.24`, courtesy of `@Echo-Merlini`: https://github.com/Echo-Merlini/independent-runs/tree/main/runs/2026-12-08-escrow-profile-signed-vectors):
 
 | Step | Fields (`verdict`, `revision`, `issuedAt`, `expiresAt`) | EIP-712 `digest` & `signature` | Expected state at `t = 1796650000` |
 |---|---|---|---|
@@ -244,7 +255,7 @@ All three signatures are 65-byte low-`s` ECDSA (`v = 27`), generated with Foundr
 
 ---
 
-## 5. Working-group positions (v0.4.3)
+## 5. Working-group positions (v0.4.4)
 
 **Base rule (accepted direction):** `release` decides from the latest record the escrow has accepted into storage — the only rule it can decide from its own state (same “decide from the log, not from intent” property). A signed verdict the escrow has not stored before successful `release` does not reverse that payout.
 
