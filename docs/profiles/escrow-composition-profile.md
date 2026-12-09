@@ -88,8 +88,8 @@ struct EscrowVerdict {
 Require on acceptance: `issuedAt < expiresAt`. The escrow does **not** interpret `evidenceRoot` content; soundness of judgment remains empirical/off-chain.
 
 **Layer separation (Verification vs. Judgment vs. Execution):**
-- **Verification layer (`ERC-8274`):** verifies input authenticity, computational correctness, signatures, and proof/evidence validity.
-- **Judgment layer (open implementation):** evaluates verified evidence against policies and business rules to reach a decision — open to single-verifier signing, multi-party voting, commit-reveal, AI fallback, or dispute resolution.
+- **Verification layer (`ERC-8274`):** verifies input authenticity, computational correctness, signatures, and proof/evidence validity. A **failed verification is a result about the evidence, not a `DENY` verdict** — it can inform judgment, but final `DENY` belongs solely to the judgment layer.
+- **Judgment layer (open implementation):** evaluates verified evidence against policies and business rules to reach a decision — open to single-verifier signing, multi-party voting, commit-reveal, AI fallback, or dispute resolution. Any decision the evaluator can still revise before settlement is **provisional**, not final.
 - **Execution & settlement layer (`ERC-8183` / escrow):** enforces deterministic fund movement and terminal settlement, with **`ERC-8301`** coordinating asynchronous agent/human workflows across layers.
 
 ### 2.4 Submission and acceptance of verdicts
@@ -117,7 +117,7 @@ This is **deterministic for stored state**. It is **not** a guarantee that every
 **No path in this profile covers a verdict revised after payout.** `challengeWindow`, atomic ERC-8273 `attestAndCall`, and two-phase release only affect what can land **before** funds move.
 
 **Terminal-verdict boundary (ERC-8183 evaluator option vs. direct revisable escrow):**
-- **Terminal-verdict boundary (preferred when composing with ERC-8183):** In ERC-8183, `Completed` and `Rejected` are already irreversible terminal states (`reject` / `expire` is final). When this profile runs inside an ERC-8183 evaluator contract, `UNCERTAIN`, revisions, conflict handling, appeals, and `challengeWindow` remain **internal to the judgment/evaluator layer** before calling `complete()` or `reject()`: `ALLOW` finalizes to `complete()` only after `challengeWindow` elapses; `DENY` either finalizes immediately to `reject()` (strictest fail-closed) or remains revisable inside the evaluator until `expiredAt` if a policy allows explicit higher-revision re-authorization; if no final `ALLOW` lands before `expiredAt`, ERC-8183 `claimRefund()` handles liveness. The settlement boundary itself stays purely terminal and deterministic.
+- **Terminal-verdict boundary (preferred when composing with ERC-8183):** In ERC-8183, `Completed` and `Rejected` are already irreversible terminal states (`reject` / `expire` is final). When this profile runs inside an ERC-8183 evaluator contract, `UNCERTAIN`, **provisional** revisions, conflict handling, appeals, and `challengeWindow` remain **internal to the judgment/evaluator layer** before calling `complete()` or `reject()`: a provisional `ALLOW` finalizes to `complete()` only after `challengeWindow` elapses; a `DENY` either finalizes immediately to `reject()` (strictest fail-closed) or remains provisional inside the evaluator until `expiredAt` if a policy allows explicit higher-revision re-authorization; if no final `ALLOW` lands before `expiredAt`, timeout triggers ERC-8183 `claimRefund()` **without implying a final `DENY`**. The settlement boundary itself stays purely terminal and deterministic.
 - **Direct revisable-verdict escrow (§2.4–§2.5 above):** Lightweight fallback for standalone single-verifier escrows with no separate on-chain judgment contract, where `revision`, expiry asymmetry, conflict marking, and `challengeWindow` act directly on escrow storage.
 
 ### 2.6 `release(payoutId)` — Checks, Effects, Interactions
