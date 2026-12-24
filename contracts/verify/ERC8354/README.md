@@ -8,6 +8,8 @@
 
 The confidential member of the `verify/` category. Where the others verify a computation transparently, ERC-8354 proves an agent action was permitted by a policy that is never revealed on-chain.
 
+The reference circuit uses UltraHonk over BN254, which the Ethereum Foundation's December 2026 warning says to treat as insecure, also against classical attackers. ERC-8354 names no proof system and the Guard only calls `IVerifier.verifyProof`. A zkVM helps only when its onchain proof is hash-based too.
+
 ## Interfaces
 
 | File | Role |
