@@ -178,7 +178,7 @@ interface IReputationRegistry {
         uint256 indexed agentId,
         address indexed clientAddress,
         uint64           feedbackIndex,
-        address responder,
+        address indexed responder,
         string  responseURI,
         bytes32 responseHash
     );
