@@ -55,12 +55,12 @@ interface IJudgmentExecutionAttestation is IClaimType {
         address registry;            // ERC-8004 registry address
         bytes32 validatorId;         // ERC-8004 identity of the judgment validator;
                                       // MUST NOT be omitted, zero signals off-registry
-        bytes32 rawProposalHash;     // keccak256(canonical proposed-action artifact, pre-review)
-        bytes32 verdictHash;         // keccak256(verdict_artifact_ref || rawProposalHash);
-                                      // verdict_artifact_ref: IPFS CID or Nostr event ID
-        bytes32 executedActionHash;  // keccak256(canonical executed-action record), revealed at settlement
-        uint256 verdictTimestamp;    // verdict issuance — the commit, strictly pre-execution
-        uint256 executedTimestamp;   // execution — the reveal
+        bytes32 rawProposalHash;     // sha256(proposed_action_artifact), the exact bytes reviewed
+        bytes32 verdictHash;         // sha256(JCS(verdict_preimage)), where the preimage carries
+                                      // artifact_hash = rawProposalHash (Section 9.1)
+        bytes32 executedActionHash;  // sha256(executed_action_record), revealed at settlement
+        uint256 verdictTimestamp;    // verdict issuance in Unix seconds, the commit, strictly pre-execution
+        uint256 executedTimestamp;   // execution in Unix seconds, the reveal
         string recordPointer;        // URI resolving to a RecordPointer-shaped record;
                                       // {recordPointer}/commitment and {recordPointer}/outcome
                                       // MUST remain separately resolvable; empty string if
