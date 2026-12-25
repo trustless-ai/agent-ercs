@@ -36,6 +36,7 @@ interface IIdentityRegistry is IERC721 {
     function register() external returns (uint256 agentId);
 
     /// @notice Update the agent registration file URI.
+    /// @dev    Emits URIUpdated.
     /// @param  agentId  The agent's tokenId
     /// @param  agentURI The new URI resolving to the agent registration file
     function setAgentURI(uint256 agentId, string calldata agentURI) external;
@@ -88,6 +89,9 @@ interface IIdentityRegistry is IERC721 {
 
     /// @notice Emitted when a new agent is registered.
     event Registered(uint256 indexed agentId, string agentURI, address indexed owner);
+
+    /// @notice Emitted when an agent's registration file URI is updated via setAgentURI.
+    event URIUpdated(uint256 indexed agentId, string newURI, address indexed updatedBy);
 
     /// @notice Emitted when on-chain metadata is set.
     event MetadataSet(
