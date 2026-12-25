@@ -118,7 +118,7 @@ interface IERC8378 is IERC20, IERC165 {
 
     /**
      * @notice Returns true if the account is a Super account
-     * @dev This is a compatibility helper for ERC‑20 wallets
+     * @dev This is a compatibility helper for ERC-20 wallets
      * @param account The address to query
      * @return bool True if the account is a Super account
      */
@@ -128,8 +128,8 @@ interface IERC8378 is IERC20, IERC165 {
 
     /**
      * @notice Returns the balance of a Normal account or specific sub-account
-     * @dev For Normal accounts, subId must be 0. For Super accounts,
-     *      the subId must correspond to an existing sub-account
+     * @dev For Normal accounts, subId MUST be 0. For Super accounts,
+     *      the subId MUST correspond to an existing sub-account
      * @param account The address of the account (Normal or Super)
      * @param subId The index of the sub-account (0 for Normal accounts)
      * @return uint256 The balance of the specified sub-account
@@ -149,8 +149,8 @@ interface IERC8378 is IERC20, IERC165 {
 
     /**
      * @notice Returns the value of a parameter for a given account or sub-account
-     * @dev paramIndex must be less than NUMBER_OF_PARAMETERS
-     *      For Normal accounts, subId must be 0
+     * @dev paramIndex MUST be less than NUMBER_OF_PARAMETERS
+     *      For Normal accounts, subId MUST be 0
      * @param account The address of the account
      * @param subId The sub-account index (0 for Normal accounts)
      * @param paramIndex The index of the parameter (0 to NUMBER_OF_PARAMETERS-1)
@@ -218,7 +218,7 @@ interface IERC8378 is IERC20, IERC165 {
 
     /**
      * @notice Transfers tokens from the caller's specified account/sub-account to a recipient's account/sub-account
-     * @dev The caller must have sufficient balance in account/fromSubId.
+     * @dev The caller MUST have sufficient balance in account/fromSubId.
      *      The transfer will apply parameter mutation logic (weighted average, conflict checks)
      *      before updating balances
      * @param fromSubId The sub-account to transfer from (0 for Normal accounts)
@@ -237,7 +237,7 @@ interface IERC8378 is IERC20, IERC165 {
     /**
      * @notice Transfers tokens from a specified sub-account using an allowance
      * @dev This is the parametric equivalent of ERC-20 transferFrom.
-     *      The spender must have sufficient allowance for the specified fromSubId.
+     *      The spender MUST have sufficient allowance for the specified fromSubId.
      *      The transfer will apply parameter mutation logic before updating balances
      * @param from The token owner address
      * @param fromSubId The sub-account to transfer from (0 for Normal accounts)
