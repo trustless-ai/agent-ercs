@@ -157,6 +157,8 @@ Boundary (exact, non-overlapping):
 - `block.timestamp < refundAfter` → only `release` (subject to §2.6)
 - `block.timestamp >= refundAfter` and `consumed[actionId] == false` → anyone may `refund(payoutId)` → set `consumed[actionId] = true`, transfer funds to `refundTo` *(if the underlying transfer fails, `refund` MUST revert in full so `consumed[actionId]` remains `false` and the refund remains retryable)*
 
+**Non-normative example (fee-on-transfer refund).** An escrow marks a payout as consumed and emits `Refunded(100)` to record its 100-unit debit. After a 15% transfer fee, `refundTo` receives only 85 units. If the escrow instead requires a net credit of 100, retrying the same 100-unit transfer leaves the funds locked as long as the fee persists. The escrow and token implementations determine who bears the 15-unit shortfall (§2.1).
+
 If a stored `ALLOW` has `expiresAt > refundAfter`, it is useless after `refundAfter` (only refund remains). A `conflicted` record does **not** shorten `refundAfter` in this profile (fail-closed until timeout unless a higher clear revision arrives).
 
 **Key compromise:** `expectedVerifier` is fixed per payout. A compromised key can forge `ALLOW` or grief with `DENY` until refund. Mitigation is off-chain process + optional `challengeWindow` + new `expectedVerifier` on future payouts (no on-chain rotation of the locked verifier for an open payout). Unexpected revision jumps SHOULD be monitored off-chain.
