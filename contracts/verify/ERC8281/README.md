@@ -34,7 +34,7 @@ checkable by anyone holding the artifact.
 - **Canonical deploy (mainnet): `0x7186599d6Eb50905ecd34346e705E4C93871143b`** — verify commitments against this.
 - Testnet reference only: `0x0963Fd33DF80c94360F2DC22e5c09517AeE7ED5c` (Base Sepolia). Do **not** verify a
   mainnet commitment against Sepolia logs — a commitment is only valid on the chain it was recorded on.
-- Off-chain verifier: the ERC's reference `verify.mjs` (assets/erc-8281) and its 33-vector conformance suite.
+- Off-chain verifier: the ERC's reference `verify.mjs` (assets/erc-8281) and its 36-vector conformance suite.
   `ocp-verify@2.0.0` (npm) still supports extraction profiles (e.g. ERC-8263 `AnchorProof`); the merged
   ERC defines a single extraction rule, for the `Recorded` event, so profile-based proofs are not
   ERC-8281 proofs. Profiles may come back as a separate follow-on ERC.
