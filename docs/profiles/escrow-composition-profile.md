@@ -131,6 +131,19 @@ t <  job.expiredAt
 
 If `challengeWindow` ends at or after either upper bound, that revision has no settlement instant; a verdict's expiry does not move `job.expiredAt`. The evaluator MUST execute the core call atomically, guard against reentrant changes to the selected revision, revert its own settlement effects if the core call fails, and treat any terminal core state (including a direct third-party `claimRefund()`) as precluding further verdicts or settlement. At or after `job.expiredAt`, the evaluator MUST leave timeout finalization of a still-funded or submitted job to `claimRefund()` and MUST NOT forward `complete()` or `reject()`. If a policy instead uses immediate terminal `reject()` on `DENY`, declare that policy explicitly (a failed verification or timeout by itself supplies no final `DENY`).
 
+**ERC-8183 with a later settlement deadline (non-normative example).** The timing rules above and in §4 follow the pinned ERC-8183 text. Under [ethereum/ERCs#2439 at `9c6e8dd`](https://github.com/ethereum/ERCs/blob/9c6e8dd3594362ca961bfdc5cb839ea4527f2f2e/ERCS/erc-8183.md), the job's status at execution determines the cutoff.
+
+| Status | Cutoff | Before the cutoff | At or after the cutoff |
+| --- | --- | --- | --- |
+| `Funded` | `job.expiredAt` | Provider may submit and evaluator may reject | `claimRefund(jobId)` only |
+| `Submitted` | `settleBy` | Evaluator may complete or reject | `claimRefund(jobId)` only |
+
+For `Submitted` jobs only, `settleBy` replaces `job.expiredAt` in the third bound and the settlement and timeout rules above. It equals `job.expiredAt` unless the contract fixes a later deadline at creation and exposes it via `settleBy(jobId)`. A later cutoff does not by itself extend the period for accepting verdicts. A single `refundAfter` in §§2.6–2.7 cannot represent two distinct cutoffs. The timeout refund requires a successful claim.
+
+A failed `settleBy` read or a value below `job.expiredAt` does not by itself establish a `Submitted` job's deadline or refund eligibility. An evaluator may stop at `job.expiredAt` as a precaution. The failed read alone neither consumes nor invalidates an accepted `ALLOW`. Each retry must independently satisfy all applicable conditions at execution. Before `complete()`, recheck the job, caller and evaluator, the unconsumed action, the current unconflicted `ALLOW` under §2.4, the challenge window and both exclusive upper bounds.
+
+In a [local replay](https://github.com/ThoughtProof/recompute-kit/tree/d185550e5fc4af37880ce6ef02a97dc147969e17/evidence/erc8183-ba3ec88/ordering-and-recovery), the read failed at tick 100 for two jobs. At tick 102, both reads returned 105. Completion failed for the `ALLOW` expiring at 102 and succeeded for the one expiring at 103. Recovering the deadline did not renew the permission.
+
 ### 2.6 `release(payoutId)` — Checks, Effects, Interactions
 
 **Checks (in order):**
