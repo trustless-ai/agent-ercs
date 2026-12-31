@@ -117,6 +117,55 @@ contract EscrowERC8380Test is Test {
         assertTrue(esc.consumed(_actionId()), "escrow consumed");
     }
 
+    function test_notActor_directCallsRevert_guardPathSucceeds() public {
+        esc.setVerdict(PAYOUT, 1, ALLOW, uint64(block.timestamp + 1 days), D1, false);
+
+        bytes memory cd = _digestRelease(D1);
+        IUnclonableCredential.Capability memory c =
+            _cap(TRUSTED_DOMAIN, executor, keccak256("salt-actor"), 1, address(esc), cd, block.timestamp + 1 hours);
+        _issue(c);
+
+        uint256 recBefore = recipient.balance;
+        uint256 execBefore = executor.balance;
+        uint256 attBefore = attacker.balance;
+        uint256 escBefore = address(esc).balance;
+        assertEq(escBefore, AMOUNT, "escrow funded");
+
+        // Both the executor and an outside address reach the escrow directly with ALLOW stored,
+        // valid times, funding and the matching digest. Only the actor check can stop them.
+        vm.prank(executor);
+        vm.expectRevert(MiniEscrow.NotActor.selector);
+        esc.release(PAYOUT);
+
+        vm.prank(executor);
+        vm.expectRevert(MiniEscrow.NotActor.selector);
+        esc.releaseWithDigest(PAYOUT, D1);
+
+        vm.prank(attacker);
+        vm.expectRevert(MiniEscrow.NotActor.selector);
+        esc.release(PAYOUT);
+
+        vm.prank(attacker);
+        vm.expectRevert(MiniEscrow.NotActor.selector);
+        esc.releaseWithDigest(PAYOUT, D1);
+
+        assertFalse(esc.consumed(_actionId()), "escrow not consumed");
+        assertFalse(guard.isConsumed(c.nullifier), "nullifier not burned");
+        assertEq(recipient.balance, recBefore, "recipient unchanged");
+        assertEq(executor.balance, execBefore, "executor unchanged");
+        assertEq(attacker.balance, attBefore, "attacker unchanged");
+        assertEq(address(esc).balance, escBefore, "escrow unchanged");
+
+        // Same state, same capability, called through the Guard as the escrow's actor.
+        _exec(c, address(esc), cd);
+        assertEq(recipient.balance - recBefore, AMOUNT, "recipient paid through Guard");
+        assertEq(executor.balance, execBefore, "executor still unchanged");
+        assertEq(attacker.balance, attBefore, "attacker still unchanged");
+        assertEq(address(esc).balance, 0, "escrow drained to recipient");
+        assertTrue(guard.isConsumed(c.nullifier), "nullifier burned");
+        assertTrue(esc.consumed(_actionId()), "escrow consumed");
+    }
+
     function test_attackerDomain_paysFixedRecipient() public {
         // Open registry: attacker registers their own domain and becomes its orchestrator.
         vm.prank(attacker);
